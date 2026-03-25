@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 </head>
-<body onload="initializeApp()">
+<body>
     <div class="container">
         <header>
             <h1>🌊 Flood & Landslide Risk Prediction System</h1>
@@ -17,11 +17,11 @@
         <div class="controls">
             <div class="input-section">
                 <input type="text" id="placeName" placeholder="Enter place name (e.g., Madhanur, Munnar, Delhi)">
-                <button onclick="searchPlace()" class="btn-primary">Check Place</button>
+                <button id="searchBtn" type="button" class="btn-primary">Check Place</button>
             </div>
 
             <div class="button-section">
-                <button onclick="getUserLocation()" class="btn-info">📍 Track My Location</button>
+                <button id="trackBtn" type="button" class="btn-info">📍 Track My Location</button>
                 <p class="hint">💡 Tip: Right-click on the map to select any location</p>
             </div>
         </div>

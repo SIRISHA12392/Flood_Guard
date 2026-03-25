@@ -1,0 +1,368 @@
+import React, { useState, useEffect } from 'react'
+import axios from 'axios'
+import Loading from '../components/Loading'
+import Toast from '../utils/toast'
+import { useNavigate } from 'react-router-dom'
+import './Home.css'
+
+function Home({ user, onLogout }) {
+  const navigate = useNavigate()
+  const API_BASE_URL = window.__API_BASE_URL__ || 'http://localhost:5000'
+
+  const [locationInput, setLocationInput] = useState('')
+  const [latitude, setLatitude] = useState(null)
+  const [longitude, setLongitude] = useState(null)
+  const [locationName, setLocationName] = useState('')
+  const [predictionData, setPredictionData] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [searching, setSearching] = useState(false)
+  const [map, setMap] = useState(null)
+  const [marker, setMarker] = useState(null)
+
+  // Initialize Leaflet Map
+  useEffect(() => {
+    loadLeaflet()
+  }, [])
+
+  const loadLeaflet = () => {
+    // Load Leaflet CSS
+    if (!document.querySelector('link[href*="leaflet.css"]')) {
+      const leafletCSS = document.createElement('link')
+      leafletCSS.rel = 'stylesheet'
+      leafletCSS.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'
+      document.head.appendChild(leafletCSS)
+    }
+
+    // Load Leaflet JS
+    if (!window.L) {
+      const leafletScript = document.createElement('script')
+      leafletScript.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+      leafletScript.async = true
+      leafletScript.onload = () => {
+        initializeMap()
+      }
+      document.head.appendChild(leafletScript)
+    } else {
+      initializeMap()
+    }
+  }
+
+  const initializeMap = () => {
+    const mapElement = document.getElementById('map')
+    if (!mapElement || window.mapInitialized) return
+
+    window.mapInitialized = true
+
+    // Initialize map centered on India
+    const mapInstance = window.L.map('map').setView([20.5937, 78.9629], 5)
+
+    window.L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '© OpenStreetMap contributors',
+      maxZoom: 19,
+    }).addTo(mapInstance)
+
+    setMap(mapInstance)
+
+    // Add click handler for map
+    mapInstance.on('click', (e) => {
+      handleMapClick(e.latlng.lat, e.latlng.lng)
+    })
+  }
+
+  const handleMapClick = async (lat, lon) => {
+    setLatitude(lat)
+    setLongitude(lon)
+
+    // Update or create marker
+    if (marker) {
+      map.removeLayer(marker)
+    }
+
+    const newMarker = window.L.marker([lat, lon]).addTo(map)
+    setMarker(newMarker)
+    map.setView([lat, lon], 10)
+
+    // Get location name
+    try {
+      const response = await axios.get(`${API_BASE_URL}/api/reverse-geocode`, {
+        params: { lat, lon },
+      })
+      setLocationName(response.data.place || 'Selected Location')
+      newMarker.bindPopup(`📍 ${response.data.place}`).openPopup()
+      Toast.success(`📍 Location selected: ${response.data.place}`)
+    } catch (error) {
+      setLocationName('Selected Location')
+      Toast.info('Location coordinates captured')
+    }
+  }
+
+  // Get user's current location
+  const handleGetLocation = () => {
+    if (navigator.geolocation) {
+      setLoading(true)
+      navigator.geolocation.getCurrentPosition(
+        async (position) => {
+          const { latitude, longitude } = position.coords
+          handleMapClick(latitude, longitude)
+          setLoading(false)
+        },
+        (error) => {
+          setLoading(false)
+          Toast.error('❌ Unable to access your location')
+        }
+      )
+    } else {
+      Toast.error('❌ Geolocation not supported')
+    }
+  }
+
+  // Search for location by name
+  const handleSearchLocation = async () => {
+    if (!locationInput.trim()) {
+      Toast.warning('⚠️ Please enter a location name')
+      return
+    }
+
+    setSearching(true)
+    try {
+      const response = await axios.get(`${API_BASE_URL}/api/search-location`, {
+        params: { q: locationInput.trim() },
+      })
+
+      if (response.data.success) {
+        const lat = response.data.lat
+        const lon = response.data.lon
+        handleMapClick(lat, lon)
+        setSearching(false)
+      } else {
+        Toast.error('❌ Location not found')
+        setSearching(false)
+      }
+    } catch (error) {
+      Toast.error('❌ Error searching location')
+      setSearching(false)
+    }
+  }
+
+  // Get prediction for location
+  const handlePrediction = async () => {
+    if (latitude === null || longitude === null) {
+      Toast.warning('⚠️ Please select a location first')
+      return
+    }
+
+    setLoading(true)
+    try {
+      const response = await axios.post(`${API_BASE_URL}/api/predict`, {
+        lat: latitude,
+        lon: longitude,
+        location_name: locationName,
+      })
+
+      const data = response.data
+      setPredictionData(data)
+
+      // Show results in panel and toast
+      displayPredictionResults(data)
+
+      // Show toast based on risk
+      if (data.risk === 'High') {
+        Toast.error('🚨 HIGH RISK!')
+      } else if (data.risk === 'Medium') {
+        Toast.warning('⚠️ Moderate risk')
+      } else {
+        Toast.success('✅ Low risk')
+      }
+
+      setLoading(false)
+    } catch (error) {
+      setLoading(false)
+      Toast.error('❌ Error getting prediction')
+      console.error('Prediction error:', error)
+    }
+  }
+
+  const displayPredictionResults = (data) => {
+    const resultPanel = document.getElementById('resultPanel')
+    if (!resultPanel) return
+
+    // Update result values
+    document.getElementById('resultLocation').textContent = locationName
+    document.getElementById('resultFloodRisk').textContent = data.risk || 'N/A'
+    document.getElementById('resultRainfall').textContent = data.rainfall + ' cm'
+    document.getElementById('resultRainfallStatus').textContent = data.rainfall_category || 'N/A'
+    document.getElementById('resultLandslide').textContent = data.landslide || 'N/A'
+    document.getElementById('resultTemp').textContent = data.temperature + '°C'
+    document.getElementById('resultHumidity').textContent = data.humidity + '%'
+    document.getElementById('recommendationText').textContent = data.recommendation || 'N/A'
+
+    // Show panel
+    resultPanel.classList.remove('hidden')
+
+    // Scroll to results
+    setTimeout(() => {
+      resultPanel.scrollIntoView({ behavior: 'smooth' })
+    }, 200)
+  }
+
+  const handleLogoutClick = () => {
+    onLogout()
+    navigate('/login')
+    Toast.info('👋 Logged out')
+  }
+
+  return (
+    <div className="home-container">
+      {/* Header */}
+      <header className="home-header">
+        <div className="header-left">
+          <h1>🌊 Flood & Landslide Risk Prediction System</h1>
+          <p>Get real-time risk alerts based on your location</p>
+        </div>
+        <div className="header-right">
+          {user && (
+            <div className="user-info">
+              <span className="user-greeting">👤 {user.username}</span>
+              <button className="btn-logout" onClick={handleLogoutClick}>
+                Logout
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <div className="app-wrapper">
+        {/* Controls */}
+        <div className="controls">
+          <div className="input-section">
+            <input
+              type="text"
+              id="placeName"
+              value={locationInput}
+              onChange={(e) => setLocationInput(e.target.value)}
+              onKeyPress={(e) => e.key === 'Enter' && handleSearchLocation()}
+              placeholder="Enter place name (e.g., Madhanur, Munnar, Delhi)"
+              disabled={searching || loading}
+            />
+            <button
+              onClick={handleSearchLocation}
+              className="btn-primary"
+              disabled={searching || loading}
+            >
+              {searching ? '🔍 Searching...' : 'Check Place'}
+            </button>
+          </div>
+
+          <div className="button-section">
+            <button
+              onClick={handleGetLocation}
+              className="btn-info"
+              disabled={loading || searching}
+            >
+              {loading ? '📍 Detecting...' : '📍 Track My Location'}
+            </button>
+            <p className="hint">💡 Tip: Click on map to select location or Search above</p>
+          </div>
+        </div>
+
+        {/* Map Container */}
+        <div
+          id="map"
+          style={{
+            width: '100%',
+            height: '500px',
+            borderRadius: '8px',
+            marginBottom: '20px',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.1)',
+          }}
+        ></div>
+
+        {/* Selected Location Info */}
+        {latitude !== null && longitude !== null && (
+          <div className="location-info">
+            <div className="info-item">
+              <strong>📍 Location:</strong> {locationName}
+            </div>
+            <div className="info-item">
+              <strong>📊 Coordinates:</strong> {latitude.toFixed(4)}°N, {longitude.toFixed(4)}°E
+            </div>
+            <button
+              onClick={handlePrediction}
+              className="btn-predict"
+              disabled={loading}
+            >
+              {loading ? '⏳ Predicting...' : '🔮 Get Prediction'}
+            </button>
+          </div>
+        )}
+
+        {/* Results Panel */}
+        <div id="resultPanel" className="result-panel hidden">
+          <div className="result-content">
+            <h2>📊 Prediction Results</h2>
+            <div className="result-grid">
+              <div className="result-item">
+                <span className="label">Location:</span>
+                <span id="resultLocation" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Flood Risk:</span>
+                <span id="resultFloodRisk" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Rainfall:</span>
+                <span id="resultRainfall" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Rainfall Status:</span>
+                <span id="resultRainfallStatus" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Landslide Risk:</span>
+                <span id="resultLandslide" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Temperature:</span>
+                <span id="resultTemp" className="value">
+                  -
+                </span>
+              </div>
+              <div className="result-item">
+                <span className="label">Humidity:</span>
+                <span id="resultHumidity" className="value">
+                  -
+                </span>
+              </div>
+            </div>
+            <div id="recommendation" className="recommendation">
+              <strong>💡 Recommendation:</strong> <span id="recommendationText">-</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Footer */}
+        <footer>
+          <p>
+            Data powered by OpenWeatherMap & OpenStreetMap | ⚠️ Stay Safe & Alert!
+          </p>
+        </footer>
+      </div>
+
+      {/* Loading Overlay */}
+      {loading && <Loading fullScreen message="Processing..." />}
+    </div>
+  )
+}
+
+export default Home

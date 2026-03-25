@@ -1,7 +1,22 @@
-from flask import Flask, render_template, request, jsonify
+from flask import Flask, render_template, request, jsonify, send_from_directory
+from flask_cors import CORS
 import requests
+import os
+from auth import auth_bp
+from database import init_db, create_demo_users
 
 app = Flask(__name__)
+
+# Enable CORS for all routes
+CORS(app)
+
+# Register auth blueprint (provides /api/auth/login, /api/auth/register, etc.)
+app.register_blueprint(auth_bp)
+
+# Initialize database on startup (creates users table if not exists)
+with app.app_context():
+    init_db()
+    create_demo_users()
 
 # OpenWeatherMap API key
 API_KEY = "f6b138f613d74536572ca7800d8b31f7"
@@ -53,40 +68,71 @@ def get_reverse_geocode(lat, lon):
 
 @app.route('/')
 def home():
+    """Serve the Flask app"""
     return render_template('index.html')
 
-@app.route('/predict', methods=['POST'])
+@app.route('/api/predict', methods=['POST'])
 def predict():
     """Enhanced prediction endpoint with rainfall and landslide analysis"""
-    data = request.get_json()
-    lat = data.get("lat")
-    lon = data.get("lon")
-    location_name = data.get("location_name", "Unknown")
-
-    if lat is None or lon is None:
-        return jsonify({
-            "risk": "Unknown",
-            "rainfall": 0,
-            "rainfall_category": "Unknown",
-            "over_rainfall": False,
-            "landslide": "Nil",
-            "recommendation": "Unable to fetch data"
-        })
-
     try:
+        data = request.get_json()
+        if not data:
+            return jsonify({
+                "risk": "Error",
+                "rainfall": 0,
+                "rainfall_category": "Unknown",
+                "over_rainfall": False,
+                "landslide": "Nil",
+                "recommendation": "No data received",
+                "humidity": 0,
+                "temperature": 0
+            })
+        
+        lat = data.get("lat")
+        lon = data.get("lon")
+        location_name = data.get("location_name", "Unknown")
+
+        if lat is None or lon is None:
+            return jsonify({
+                "risk": "Error",
+                "rainfall": 0,
+                "rainfall_category": "Unknown",
+                "over_rainfall": False,
+                "landslide": "Nil",
+                "recommendation": "Missing latitude or longitude",
+                "humidity": 0,
+                "temperature": 0
+            })
+
         # Fetch weather data from OpenWeatherMap
-        weather_url = f"http://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={API_KEY}&units=metric"
-        weather_response = requests.get(weather_url, timeout=5).json()
+        try:
+            weather_url = f"http://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={API_KEY}&units=metric"
+            weather_response = requests.get(weather_url, timeout=5)
+            weather_response.raise_for_status()
+            weather_data = weather_response.json()
+        except requests.exceptions.RequestException as api_error:
+            print(f"Weather API error: {api_error}")
+            # Return safe default if API fails
+            return jsonify({
+                "risk": "Low",
+                "rainfall": 0,
+                "rainfall_category": "Unknown",
+                "over_rainfall": False,
+                "landslide": "Nil",
+                "recommendation": "Unable to fetch real-time data",
+                "humidity": 0,
+                "temperature": 0
+            }), 200
         
         # Extract rainfall data (convert from mm to cm for display)
-        rain_1h = weather_response.get("rain", {}).get("1h", 0)
-        rain_3h = weather_response.get("rain", {}).get("3h", 0)
+        rain_1h = weather_data.get("rain", {}).get("1h", 0)
+        rain_3h = weather_data.get("rain", {}).get("3h", 0)
         rainfall_mm = max(rain_1h, rain_3h) * 10  # Convert to mm (approximate)
         rainfall_cm = rainfall_mm / 10
         
-        humidity = weather_response.get("main", {}).get("humidity", 0)
-        temperature = weather_response.get("main", {}).get("temp", 0)
-        pressure = weather_response.get("main", {}).get("pressure", 1013)
+        humidity = weather_data.get("main", {}).get("humidity", 0)
+        temperature = weather_data.get("main", {}).get("temp", 0)
+        pressure = weather_data.get("main", {}).get("pressure", 1013)
         
         # Get rainfall category
         rainfall_category, over_rainfall = get_rainfall_category(rainfall_cm)
@@ -117,21 +163,24 @@ def predict():
             "over_rainfall": over_rainfall,
             "landslide": landslide_risk,
             "recommendation": recommendation,
-            "humidity": humidity,
-            "temperature": temperature
+            "humidity": int(humidity),
+            "temperature": round(float(temperature), 2)
         })
     
     except Exception as e:
+        print(f"Predict error: {str(e)}")
         return jsonify({
             "risk": "Error",
             "rainfall": 0,
             "rainfall_category": "Unknown",
             "over_rainfall": False,
             "landslide": "Nil",
-            "recommendation": f"Error fetching data: {str(e)}"
+            "recommendation": f"Error: {str(e)[:50]}",
+            "humidity": 0,
+            "temperature": 0
         })
 
-@app.route('/reverse-geocode', methods=['GET'])
+@app.route('/api/reverse-geocode', methods=['GET'])
 def reverse_geocode():
     """Reverse geocoding endpoint"""
     lat = request.args.get("lat")
@@ -146,61 +195,75 @@ def reverse_geocode():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
-@app.route('/search-location', methods=['GET'])
+@app.route('/api/search-location', methods=['GET', 'POST'])
 def search_location():
     """Search for location coordinates from place name"""
-    place_name = request.args.get("q")
-    
-    if not place_name:
-        return jsonify({"error": "Missing place name"}), 400
-    
     try:
-        # Try Nominatim (OSM) API first - better for Indian places
-        headers = {'User-Agent': 'FloodLandslidePredictor/1.0'}
-        nominatim_url = f"https://nominatim.openstreetmap.org/search?q={place_name}&format=json&limit=10&countrycodes=in"
+        # Get from query params or JSON body
+        place_name = request.args.get("q") or (request.get_json() or {}).get("q")
         
-        response = requests.get(nominatim_url, headers=headers, timeout=5)
-        results = response.json()
+        if not place_name or not place_name.strip():
+            return jsonify({"success": False, "error": "Missing place name"}), 400
         
-        if results and len(results) > 0:
-            # Find best match
-            best_result = results[0]
-            for result in results:
-                if place_name.lower() in result['display_name'].lower():
-                    best_result = result
-                    break
+        place_name = place_name.strip()
+        
+        # Try OpenWeatherMap API first (more reliable)
+        try:
+            weather_url = f"http://api.openweathermap.org/geo/1.0/direct?q={place_name},IN&limit=5&appid={API_KEY}"
+            weather_response = requests.get(weather_url, timeout=8)
+            weather_response.raise_for_status()
+            weather_data = weather_response.json()
             
-            return jsonify({
-                "success": True,
-                "lat": float(best_result['lat']),
-                "lon": float(best_result['lon']),
-                "display_name": best_result['display_name']
-            })
+            if weather_data and len(weather_data) > 0:
+                best = weather_data[0]
+                return jsonify({
+                    "success": True,
+                    "lat": float(best['lat']),
+                    "lon": float(best['lon']),
+                    "display_name": f"{best['name']}, {best.get('state', 'India')}"
+                }), 200
+        except requests.exceptions.RequestException as weather_error:
+            print(f"OpenWeatherMap error: {weather_error}")
         
-        # Fallback to OpenWeatherMap API
-        weather_url = f"http://api.openweathermap.org/geo/1.0/direct?q={place_name},IN&limit=5&appid={API_KEY}"
-        weather_response = requests.get(weather_url, timeout=5)
-        weather_data = weather_response.json()
+        # Fallback to Nominatim if OpenWeatherMap has no results
+        try:
+            headers = {
+                'User-Agent': 'FloodLandslidePredictor/1.0',
+                'Accept': 'application/json'
+            }
+            nominatim_url = f"https://nominatim.openstreetmap.org/search?q={place_name},India&format=json&limit=5&addressdetails=1"
+            nominatim_response = requests.get(nominatim_url, headers=headers, timeout=8)
+            nominatim_response.raise_for_status()
+            nominatim_data = nominatim_response.json()
+            
+            if nominatim_data and len(nominatim_data) > 0:
+                best_result = nominatim_data[0]
+                return jsonify({
+                    "success": True,
+                    "lat": float(best_result['lat']),
+                    "lon": float(best_result['lon']),
+                    "display_name": best_result.get('display_name', place_name)
+                }), 200
+        except requests.exceptions.RequestException as nom_error:
+            print(f"Nominatim error: {nom_error}")
         
-        if weather_data and len(weather_data) > 0:
-            best = weather_data[0]
-            return jsonify({
-                "success": True,
-                "lat": best['lat'],
-                "lon": best['lon'],
-                "display_name": f"{best['name']}, {best.get('state', '')}, {best['country']}"
-            })
-        
+        # If both APIs fail, return error
         return jsonify({
             "success": False,
-            "error": f"Location '{place_name}' not found"
+            "error": f"Location '{place_name}' not found. Try another place."
         }), 404
         
     except Exception as e:
+        print(f"Search location error: {str(e)}")
         return jsonify({
             "success": False,
-            "error": f"Error searching location: {str(e)}"
+            "error": "Search error occurred"
         }), 500
+
+@app.route('/static/<path:filename>')
+def serve_static(filename):
+    """Serve static files"""
+    return send_from_directory('static', filename)
 
 if __name__ == '__main__':
     app.run(debug=True)

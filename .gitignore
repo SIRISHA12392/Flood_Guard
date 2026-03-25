@@ -41,13 +41,36 @@ env/
 instance/
 .webassets-cache
 
+# Database
+*.sqlite
+*.sqlite3
+*.db
+
 # Environment variables
 .env
 .env.local
 
+# Node/NPM
+node_modules/
+npm-debug.log
+yarn-error.log
+
+# React build
+dist/
+build/
+
 # OS
 Thumbs.db
 .DS_Store
+
+# Logs
+*.log
+logs/
+
+# Temp files
+*.tmp
+temp/
+
 
 # Logs
 *.log
