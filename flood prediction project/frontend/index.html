@@ -3,12 +3,94 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Flood & Landslide Risk Prediction</title>
+    <title>FloodGuard India | Real-Time Environmental Intelligence</title>
     <meta name="description" content="Monitor flood and landslide risks in real-time with predictions, location tracking, and personalized alerts powered by live weather data.">
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+    <!-- Fonts for FloodGuard UI design -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <!-- Material Symbols for icons -->
+    <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200" rel="stylesheet">
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script>
+      tailwind.config = {
+        darkMode: "class",
+        theme: {
+          extend: {
+            colors: {
+              "tertiary": "#006a2c",
+              "surface": "#f4f6ff",
+              "primary-fixed": "#76eef9",
+              "on-error": "#ffefee",
+              "primary-dim": "#00595f",
+              "surface-container-high": "#d5e3ff",
+              "error-dim": "#9f0519",
+              "surface-variant": "#cdddfe",
+              "surface-container-lowest": "#ffffff",
+              "on-secondary-fixed": "#532a00",
+              "outline": "#6c778c",
+              "on-error-container": "#570008",
+              "surface-dim": "#c3d5f8",
+              "surface-container": "#dee8ff",
+              "primary": "#00666c",
+              "on-tertiary-fixed-variant": "#006c2d",
+              "primary-fixed-dim": "#67e0ea",
+              "on-tertiary-fixed": "#004c1d",
+              "on-secondary-container": "#6f3a00",
+              "secondary-container": "#ffc69a",
+              "tertiary-fixed-dim": "#73f08c",
+              "surface-bright": "#f4f6ff",
+              "outline-variant": "#a2adc4",
+              "on-secondary-fixed-variant": "#7c4100",
+              "surface-tint": "#00666c",
+              "secondary-fixed": "#ffc69a",
+              "on-surface-variant": "#515c70",
+              "error-container": "#fb5151",
+              "error": "#b31b25",
+              "on-surface": "#242f41",
+              "surface-container-highest": "#cdddfe",
+              "inverse-primary": "#76eef9",
+              "primary-container": "#76eef9",
+              "on-primary-fixed": "#004347",
+              "on-tertiary-container": "#006127",
+              "secondary": "#8c4a00",
+              "tertiary-dim": "#005d25",
+              "secondary-dim": "#7b4000",
+              "on-primary": "#cefbff",
+              "on-primary-fixed-variant": "#006268",
+              "background": "#f4f6ff",
+              "on-secondary": "#fff0e7",
+              "tertiary-fixed": "#82ff99",
+              "on-tertiary": "#cfffcf",
+              "tertiary-container": "#82ff99",
+              "on-background": "#242f41",
+              "inverse-surface": "#040e1f",
+              "inverse-on-surface": "#929db4",
+              "on-primary-container": "#00575d",
+              "surface-container-low": "#ecf1ff",
+              "secondary-fixed-dim": "#ffb375"
+            },
+            fontFamily: {
+              "headline": ["Plus Jakarta Sans"],
+              "body": ["Inter"],
+              "label": ["Inter"]
+            },
+            borderRadius: {"DEFAULT": "0.125rem", "lg": "0.25rem", "xl": "0.5rem", "full": "0.75rem"},
+          },
+        },
+      }
+    </script>
+    <style>
+      .material-symbols-outlined {
+        font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 24;
+      }
+    </style>
 </head>
 <body>
     <div id="root"></div>
     <script type="module" src="/src/index.jsx"></script>
 </body>
 </html>
-

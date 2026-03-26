@@ -25,6 +25,18 @@ def init_db():
         )
     ''')
     
+    # Create location_logs table for real-time tracking results
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS location_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            latitude REAL NOT NULL,
+            longitude REAL NOT NULL,
+            risk_level TEXT NOT NULL,
+            prediction TEXT NOT NULL,
+            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    ''')
+
     conn.commit()
     conn.close()
 
@@ -105,3 +117,49 @@ def create_demo_users():
         conn.commit()
     
     conn.close()
+
+
+# ── Location Logs helpers ──────────────────────────────────────────────────────
+
+def insert_location_log(latitude, longitude, risk_level, prediction):
+    """Insert a new tracking result into location_logs"""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        'INSERT INTO location_logs (latitude, longitude, risk_level, prediction) VALUES (?, ?, ?, ?)',
+        (latitude, longitude, risk_level, prediction)
+    )
+    conn.commit()
+    conn.close()
+
+
+def get_recent_logs(hours=1):
+    """Return logs from the last `hours` hours, newest first"""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        '''
+        SELECT id, latitude, longitude, risk_level, prediction, timestamp
+        FROM location_logs
+        WHERE timestamp >= datetime('now', ? || ' hours')
+        ORDER BY timestamp DESC
+        ''',
+        (f'-{hours}',)
+    )
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def delete_old_logs(hours=1):
+    """Delete logs older than `hours` hours (used by scheduler)"""
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    cursor.execute(
+        "DELETE FROM location_logs WHERE timestamp < datetime('now', ? || ' hours')",
+        (f'-{hours}',)
+    )
+    conn.commit()
+    deleted = cursor.rowcount
+    conn.close()
+    return deleted

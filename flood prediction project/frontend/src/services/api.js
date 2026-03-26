@@ -1,7 +1,7 @@
 import axios from 'axios'
 
-// API Configuration
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000'
+// API Configuration (Vite uses import.meta.env, not process.env)
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000'
 
 const api = axios.create({
   baseURL: API_BASE_URL,
@@ -57,6 +57,23 @@ export const predictionAPI = {
     api.get('/api/reverse-geocode', {
       params: { lat: latitude, lon: longitude },
     }),
+}
+
+// ── NEW: Real-time tracking ────────────────────────────────────────────────────
+export const trackLocationAPI = {
+  /**
+   * Send GPS coordinates to the backend for ML prediction + logging.
+   * @param {number} latitude
+   * @param {number} longitude
+   */
+  track: (latitude, longitude) =>
+    api.post('/api/track-location', { latitude, longitude }),
+}
+
+// ── NEW: Logs dashboard ────────────────────────────────────────────────────────
+export const logsAPI = {
+  /** Fetch all location logs from the last 1 hour */
+  getAll: () => api.get('/api/logs'),
 }
 
 export default api

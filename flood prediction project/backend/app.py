@@ -3,9 +3,48 @@ from flask_cors import CORS
 import requests
 import os
 from auth import auth_bp
-from database import init_db, create_demo_users
+from database import (
+    init_db, create_demo_users,
+    insert_location_log, get_recent_logs, delete_old_logs
+)
+
+# Flask-Admin
+from flask_admin import Admin
+from flask_admin.contrib.sqla import ModelView
+from flask_sqlalchemy import SQLAlchemy
+import sqlalchemy as sa
+
+# APScheduler for auto-cleanup
+from apscheduler.schedulers.background import BackgroundScheduler
+import atexit
 
 app = Flask(__name__)
+
+# Secret key required by Flask-Admin sessions
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY', 'floodguard-admin-secret')
+
+# SQLAlchemy connection to the same SQLite file (used ONLY by Flask-Admin)
+DB_PATH = os.path.join(os.path.dirname(__file__), 'db.sqlite')
+app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{DB_PATH}'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+db_sa = SQLAlchemy(app)
+
+# ── SQLAlchemy model (Admin-only, mirrors the existing table) ──────────────────
+class LocationLog(db_sa.Model):
+    __tablename__ = 'location_logs'
+    id          = db_sa.Column(db_sa.Integer, primary_key=True)
+    latitude    = db_sa.Column(db_sa.Float,   nullable=False)
+    longitude   = db_sa.Column(db_sa.Float,   nullable=False)
+    risk_level  = db_sa.Column(db_sa.String,  nullable=False)
+    prediction  = db_sa.Column(db_sa.String,  nullable=False)
+    timestamp   = db_sa.Column(db_sa.DateTime, server_default=sa.func.now())
+
+    def __repr__(self):
+        return f'<LocationLog {self.id} {self.risk_level}>'
+
+# ── Flask-Admin setup ──────────────────────────────────────────────────────────
+admin = Admin(app, name='FloodGuard Admin', template_mode='bootstrap3')
+admin.add_view(ModelView(LocationLog, db_sa.session))
 
 # Enable CORS for all routes
 CORS(app)
@@ -13,10 +52,23 @@ CORS(app)
 # Register auth blueprint (provides /api/auth/login, /api/auth/register, etc.)
 app.register_blueprint(auth_bp)
 
-# Initialize database on startup (creates users table if not exists)
+# Initialize database on startup (creates users table + location_logs if not exists)
 with app.app_context():
     init_db()
     create_demo_users()
+    db_sa.create_all()   # ensure SQLAlchemy sees the tables
+
+# ── APScheduler: delete logs older than 1 hour, runs every hour ───────────────
+def cleanup_old_logs():
+    count = delete_old_logs(hours=1)
+    if count:
+        print(f'[Scheduler] Deleted {count} old location log(s)')
+
+scheduler = BackgroundScheduler()
+scheduler.add_job(func=cleanup_old_logs, trigger='interval', hours=1)
+scheduler.start()
+atexit.register(lambda: scheduler.shutdown())
+
 
 # OpenWeatherMap API key
 API_KEY = "f6b138f613d74536572ca7800d8b31f7"
@@ -264,6 +316,92 @@ def search_location():
 def serve_static(filename):
     """Serve static files"""
     return send_from_directory('static', filename)
+
+
+# ── NEW: Real-time location tracking ──────────────────────────────────────────
+
+@app.route('/api/track-location', methods=['POST'])
+def track_location():
+    """
+    Receive a GPS coordinate from the frontend, run ML prediction,
+    store the result in location_logs, and return risk info.
+    """
+    try:
+        data = request.get_json()
+        if not data:
+            return jsonify({'error': 'No JSON data'}), 400
+
+        latitude  = data.get('latitude')
+        longitude = data.get('longitude')
+
+        if latitude is None or longitude is None:
+            return jsonify({'error': 'Missing latitude or longitude'}), 400
+
+        # --- Run same prediction logic used by /api/predict ---
+        try:
+            weather_url = (
+                f"http://api.openweathermap.org/data/2.5/weather"
+                f"?lat={latitude}&lon={longitude}&appid={API_KEY}&units=metric"
+            )
+            weather_response = requests.get(weather_url, timeout=5)
+            weather_response.raise_for_status()
+            weather_data = weather_response.json()
+
+            rain_1h      = weather_data.get('rain', {}).get('1h', 0)
+            rain_3h      = weather_data.get('rain', {}).get('3h', 0)
+            rainfall_mm  = max(rain_1h, rain_3h) * 10
+            rainfall_cm  = rainfall_mm / 10
+            humidity     = weather_data.get('main', {}).get('humidity', 0)
+            pressure     = weather_data.get('main', {}).get('pressure', 1013)
+
+            # Flood risk
+            if rainfall_cm >= 20 or humidity > 85 or pressure < 980:
+                risk_level = 'High'
+            elif rainfall_cm >= 5 or humidity > 70:
+                risk_level = 'Medium'
+            else:
+                risk_level = 'Low'
+
+            # Prediction label (Flood / Landslide / Safe)
+            # High rainfall + steep-terrain humidity → likely landslide
+            if rainfall_cm > 10 and humidity > 80:
+                prediction = 'Landslide'
+            elif risk_level in ('High', 'Medium'):
+                prediction = 'Flood'
+            else:
+                prediction = 'Safe'
+
+        except Exception as weather_err:
+            print(f'Track-location weather error: {weather_err}')
+            # Fallback: low risk when weather API fails
+            risk_level = 'Low'
+            prediction = 'Safe'
+
+        # Persist to DB
+        insert_location_log(latitude, longitude, risk_level, prediction)
+
+        alert = risk_level in ('High', 'Medium')
+        return jsonify({
+            'risk_level': risk_level,
+            'prediction': prediction,
+            'alert':      alert
+        }), 200
+
+    except Exception as e:
+        print(f'track_location error: {e}')
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/logs', methods=['GET'])
+def get_logs():
+    """Return location logs from the last 1 hour, sorted newest-first."""
+    try:
+        logs = get_recent_logs(hours=1)
+        return jsonify({'logs': logs, 'count': len(logs)}), 200
+    except Exception as e:
+        print(f'get_logs error: {e}')
+        return jsonify({'error': str(e)}), 500
+
 
 if __name__ == '__main__':
     app.run(debug=True)
