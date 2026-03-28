@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import axios from 'axios'
 import Loading from '../components/Loading'
 import Toast from '../utils/toast'
@@ -18,10 +18,28 @@ function Home({ user, onLogout }) {
   const [searching, setSearching] = useState(false)
   const [map, setMap] = useState(null)
   const [marker, setMarker] = useState(null)
+  const [isTracking, setIsTracking] = useState(false)
+  const trackingIntervalRef = useRef(null)
 
   // Initialize Leaflet Map
   useEffect(() => {
     loadLeaflet()
+  }, [])
+
+  // Ask for notification permission on mount
+  useEffect(() => {
+    if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
+      Notification.requestPermission()
+    }
+  }, [])
+
+  // Clear interval on unmount
+  useEffect(() => {
+    return () => {
+      if (trackingIntervalRef.current) {
+        clearInterval(trackingIntervalRef.current)
+      }
+    }
   }, [])
 
   const loadLeaflet = () => {
@@ -113,6 +131,68 @@ function Home({ user, onLogout }) {
       )
     } else {
       Toast.error('❌ Geolocation not supported')
+    }
+  }
+
+  const showBrowserNotification = (title, body) => {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      new Notification(title, { body })
+    }
+  }
+
+  const sendTrackingData = async (lat, lon) => {
+    try {
+      const response = await axios.post(`${API_BASE_URL}/track-location`, {
+        user_id: user ? user.username : 'anonymous',
+        latitude: lat,
+        longitude: lon
+      })
+      if (response.data.status === 'success') {
+        if (response.data.alert) {
+          Toast.error(`🚨 HIGH RISK! ${response.data.message}`, { autoClose: false })
+          showBrowserNotification("🚨 FLOOD/LANDSLIDE ALERT", response.data.message)
+        } else {
+          console.log('Location safely tracked: ' + response.data.message)
+        }
+      }
+    } catch (error) {
+      console.error('Error tracking location', error)
+    }
+  }
+
+  const toggleLiveTracking = () => {
+    if (isTracking) {
+      if (trackingIntervalRef.current) {
+        clearInterval(trackingIntervalRef.current)
+        trackingIntervalRef.current = null
+      }
+      setIsTracking(false)
+      Toast.info('🛑 Live Tracking Stopped')
+    } else {
+      if (!navigator.geolocation) {
+        Toast.error('❌ Geolocation not supported')
+        return
+      }
+      setIsTracking(true)
+      Toast.success('🟢 Live Tracking Started')
+      
+      const captureAndSend = () => {
+        navigator.geolocation.getCurrentPosition(
+          (position) => {
+            const { latitude: lat, longitude: lon } = position.coords
+            sendTrackingData(lat, lon)
+            handleMapClick(lat, lon) // Update the map visualization
+          },
+          (error) => {
+            console.error('Live tracking error:', error)
+          }
+        )
+      }
+
+      // Execute immediately
+      captureAndSend()
+      // Then set interval for 5 minutes (300000 ms)
+      trackingIntervalRef.current = setInterval(captureAndSend, 300000)
     }
   }
 
@@ -260,7 +340,14 @@ function Home({ user, onLogout }) {
               className="btn-info"
               disabled={loading || searching}
             >
-              {loading ? '📍 Detecting...' : '📍 Track My Location'}
+              {loading ? '📍 Detecting...' : '📍 Get Current Location'}
+            </button>
+            <button
+              onClick={toggleLiveTracking}
+              className={`btn-info ${isTracking ? 'btn-danger' : ''}`}
+              style={isTracking ? { backgroundColor: '#dc3545', marginLeft: '10px' } : { marginLeft: '10px' }}
+            >
+              {isTracking ? '🛑 Stop Live Tracking' : '🟢 Start Live Tracking (5 mins)'}
             </button>
             <p className="hint">💡 Tip: Click on map to select location or Search above</p>
           </div>

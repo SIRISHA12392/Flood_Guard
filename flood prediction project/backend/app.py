@@ -5,7 +5,10 @@ import os
 from auth import auth_bp
 from database import (
     init_db, create_demo_users,
-    insert_location_log, get_recent_logs, delete_old_logs
+    insert_location_log, get_recent_logs, delete_old_logs,
+    # New tracking DB helpers (database.db)
+    init_tracking_db, insert_tracking_log, delete_old_tracking_logs,
+    check_tracking_rate_limit,
 )
 
 # Flask-Admin
@@ -43,7 +46,7 @@ class LocationLog(db_sa.Model):
         return f'<LocationLog {self.id} {self.risk_level}>'
 
 # ── Flask-Admin setup ──────────────────────────────────────────────────────────
-admin = Admin(app, name='FloodGuard Admin', template_mode='bootstrap3')
+admin = Admin(app, name='FloodGuard Admin')
 admin.add_view(ModelView(LocationLog, db_sa.session))
 
 # Enable CORS for all routes
@@ -57,17 +60,62 @@ with app.app_context():
     init_db()
     create_demo_users()
     db_sa.create_all()   # ensure SQLAlchemy sees the tables
+    init_tracking_db()   # create database.db + location_logs table + indexes
 
-# ── APScheduler: delete logs older than 1 hour, runs every hour ───────────────
+# ── APScheduler: delete old logs ─────────────────────────────────────────────
 def cleanup_old_logs():
+    """Remove entries older than 1 h from the legacy location_logs (db.sqlite)."""
     count = delete_old_logs(hours=1)
     if count:
-        print(f'[Scheduler] Deleted {count} old location log(s)')
+        print(f'[Scheduler] Deleted {count} old db.sqlite log(s)')
+
+def cleanup_old_tracking_logs():
+    """Remove entries older than 24 h from database.db tracking table."""
+    count = delete_old_tracking_logs(hours=24)
+    if count:
+        print(f'[Scheduler] Deleted {count} old tracking log(s) from database.db')
 
 scheduler = BackgroundScheduler()
-scheduler.add_job(func=cleanup_old_logs, trigger='interval', hours=1)
+scheduler.add_job(func=cleanup_old_logs,          trigger='interval', hours=1)
+scheduler.add_job(func=cleanup_old_tracking_logs, trigger='interval', hours=24)
 scheduler.start()
 atexit.register(lambda: scheduler.shutdown())
+
+
+# ── Haversine distance helper ─────────────────────────────────────────────────
+import math
+
+def _haversine(lat1, lon1, lat2, lon2):
+    """
+    Return the great-circle distance in kilometres between two (lat, lon) points.
+    """
+    R = 6371.0  # Earth radius in km
+    phi1, phi2 = math.radians(lat1), math.radians(lat2)
+    dphi  = math.radians(lat2 - lat1)
+    dlambda = math.radians(lon2 - lon1)
+    a = math.sin(dphi / 2)**2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2)**2
+    return R * 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+
+
+# ── Risk zones (extend this list as needed) ────────────────────────────────────
+RISK_ZONES = [
+    {'lat': 13.0827, 'lon': 80.2707, 'type': 'Flood',     'radius': 2},  # Chennai
+    {'lat': 11.0168, 'lon': 76.9558, 'type': 'Landslide', 'radius': 3},  # Coimbatore hills
+    {'lat': 22.5726, 'lon': 88.3639, 'type': 'Flood',     'radius': 5},  # Kolkata
+    {'lat': 19.0760, 'lon': 72.8777, 'type': 'Flood',     'radius': 4},  # Mumbai
+    {'lat': 30.3165, 'lon': 78.0322, 'type': 'Landslide', 'radius': 4},  # Dehradun
+]
+
+def _detect_risk(latitude, longitude):
+    """
+    Check whether the given coordinate falls inside any known risk zone.
+    Returns (risk_status, risk_level).
+    """
+    for zone in RISK_ZONES:
+        distance = _haversine(latitude, longitude, zone['lat'], zone['lon'])
+        if distance <= zone['radius']:
+            return zone['type'], 'High'
+    return 'Safe', 'Low'
 
 
 # OpenWeatherMap API key
@@ -110,12 +158,32 @@ def predict_landslide(rainfall_mm, location_name, humidity):
         return "Nil"
 
 def get_reverse_geocode(lat, lon):
-    """Get place name from coordinates using Nominatim"""
+    """Get place name from coordinates using Nominatim with better parsing"""
     try:
         url = f"https://nominatim.openstreetmap.org/reverse?format=json&lat={lat}&lon={lon}"
-        response = requests.get(url, timeout=5).json()
-        return response.get("address", {}).get("city") or response.get("address", {}).get("town") or response.get("address", {}).get("village") or "Unknown Location"
-    except:
+        headers = {'User-Agent': 'FloodLandslidePredictor/1.0', 'Accept-Language': 'en'}
+        response = requests.get(url, headers=headers, timeout=5)
+        response.raise_for_status()
+        data = response.json()
+        address = data.get("address", {})
+        
+        parts = []
+        suburb = address.get("suburb") or address.get("neighbourhood") or address.get("residential")
+        city = address.get("city") or address.get("town") or address.get("village") or address.get("county")
+        state = address.get("state")
+        country = address.get("country")
+        
+        if suburb: parts.append(suburb)
+        if city: parts.append(city)
+        if state: parts.append(state)
+        if country: parts.append(country)
+        
+        if parts:
+            return ", ".join(parts)
+            
+        return "Unknown Location"
+    except Exception as e:
+        print(f"Reverse geocode error: {e}")
         return "Unknown Location"
 
 @app.route('/')
@@ -401,6 +469,106 @@ def get_logs():
     except Exception as e:
         print(f'get_logs error: {e}')
         return jsonify({'error': str(e)}), 500
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  /track-location  – Real-time user tracking with structured SQLite logging
+# ══════════════════════════════════════════════════════════════════════════════
+
+@app.route('/track-location', methods=['POST'])
+def track_location_v2():
+    """
+    Receive a user's GPS coordinate, run reverse geocoding to get a human-
+    readable location name, run zone-based risk detection using the Haversine
+    formula, store everything in database.db › location_logs, and return a
+    structured JSON response with alert information.
+
+    Request JSON:
+        { "user_id": "user123", "latitude": 13.0827, "longitude": 80.2707 }
+
+    Response JSON (high risk):
+        {
+            "status": "success",
+            "location_name": "Chennai",
+            "risk_status": "Flood",
+            "risk_level": "High",
+            "alert": true,
+            "message": "⚠️ You are in a high-risk flood-prone area near Chennai"
+        }
+
+    Response JSON (safe):
+        {
+            "status": "success",
+            "location_name": "Coimbatore",
+            "risk_status": "Safe",
+            "risk_level": "Low",
+            "alert": false,
+            "message": "✅ You are currently in a safe zone near Coimbatore"
+        }
+    """
+    try:
+        data = request.get_json(force=True, silent=True)
+        if not data:
+            return jsonify({'status': 'error', 'error': 'Request body must be JSON'}), 400
+
+        # ── Validate fields ───────────────────────────────────────────────────
+        user_id   = data.get('user_id', '').strip()
+        latitude  = data.get('latitude')
+        longitude = data.get('longitude')
+
+        if not user_id:
+            return jsonify({'status': 'error', 'error': 'user_id is required'}), 400
+
+        if latitude is None or longitude is None:
+            return jsonify({'status': 'error', 'error': 'latitude and longitude are required'}), 400
+
+        try:
+            latitude  = float(latitude)
+            longitude = float(longitude)
+        except (TypeError, ValueError):
+            return jsonify({'status': 'error', 'error': 'latitude and longitude must be numeric'}), 400
+
+        if not (-90 <= latitude <= 90):
+            return jsonify({'status': 'error', 'error': 'latitude must be between -90 and 90'}), 400
+
+        if not (-180 <= longitude <= 180):
+            return jsonify({'status': 'error', 'error': 'longitude must be between -180 and 180'}), 400
+
+        # ── Reverse geocoding: lat/lon → human-readable city/place ────────────
+        location_name = get_reverse_geocode(latitude, longitude)
+
+        # ── Risk detection (Haversine zone check) ─────────────────────────────
+        risk_status, risk_level = _detect_risk(latitude, longitude)
+
+        # ── Persist to database.db (only if 5 mins have passed) ───────────────
+        if check_tracking_rate_limit(user_id):
+            ist_time_str = insert_tracking_log(user_id, latitude, longitude, location_name, risk_status, risk_level)
+            print(f"latitude: {latitude}")
+            print(f"longitude: {longitude}")
+            print(f"timestamp: {ist_time_str}")
+            print(f'location_name: "{location_name}"')
+        else:
+            print(f"[track-location] Skipped DB insert for {user_id} (rate limit active)")
+
+        # ── Build structured alert response ───────────────────────────────────
+        alert = (risk_level == 'High')
+        if alert:
+            message = f'⚠️ You are in a high-risk {str(risk_status).lower()}-prone area near {location_name}'
+        else:
+            message = f'✅ You are currently in a safe zone near {location_name}'
+
+        return jsonify({
+            'status':        'success',
+            'location_name': location_name,
+            'risk_status':   risk_status,
+            'risk_level':    risk_level,
+            'alert':         alert,
+            'message':       message,
+        }), 200
+
+    except Exception as e:
+        print(f'[track-location] Unexpected error: {e}')
+        return jsonify({'status': 'error', 'error': 'Internal server error'}), 500
 
 
 if __name__ == '__main__':

@@ -14,6 +14,14 @@ function Home({ user, onLogout }) {
   const [mapReady, setMapReady] = useState(false)
   const [activeMonitoring, setActiveMonitoring] = useState({ name: 'Mumbai Metropolitan', status: 'Stable' })
 
+  // Continuous-tracking state
+  const [isTracking, setIsTracking] = useState(false)
+  const [trackingToast, setTrackingToast] = useState(null)   // { message, type: 'safe'|'danger' }
+  const watchIdRef      = useRef(null)
+  const intervalRef     = useRef(null)
+  const trackingTimeout = useRef(null)
+  const lastCoordsRef   = useRef(null)
+
   const mapRef = useRef(null)
   const mapInstanceRef = useRef(null)
   const markerRef = useRef(null)
@@ -180,26 +188,112 @@ function Home({ user, onLogout }) {
     }
   }
 
-  // Track user's GPS location
+  // ── Show a dismissible toast with the tracking alert message ──────────────
+  const showTrackingToast = (message, isAlert) => {
+    setTrackingToast({ message, type: isAlert ? 'danger' : 'safe' })
+    // Auto-dismiss after 8 seconds
+    setTimeout(() => setTrackingToast(null), 8000)
+  }
+
+  // ── Ping /track-location backend with latest GPS coords ───────────────────
+  const pingTrackingBackend = async (lat, lon) => {
+    if (!user) return
+    try {
+      const res = await fetch(`${API_BASE_URL}/track-location`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: user.username || user.id || 'guest', latitude: lat, longitude: lon })
+      })
+      if (!res.ok) return
+      const data = await res.json()
+      if (data.status === 'success') {
+        showTrackingToast(data.message, data.alert)
+        const status = data.alert ? 'High Risk' : (data.risk_level === 'Low' ? 'Low Risk' : 'Moderate')
+        setActiveMonitoring(prev => ({ ...prev, status }))
+      }
+    } catch (_) { /* silent – tracking is best-effort */ }
+  }
+
+  // ── Stop continuous tracking ───────────────────────────────────────────────
+  const stopTracking = useCallback(() => {
+    if (watchIdRef.current !== null) {
+      navigator.geolocation.clearWatch(watchIdRef.current)
+      watchIdRef.current = null
+    }
+    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null }
+    if (trackingTimeout.current) { clearTimeout(trackingTimeout.current); trackingTimeout.current = null }
+    lastCoordsRef.current = null
+    setIsTracking(false)
+    setTrackingToast(null)
+    setActiveMonitoring(prev => ({ ...prev, status: 'Stable' }))
+  }, [])
+
+  // ── Cleanup on unmount ────────────────────────────────────────────────────
+  useEffect(() => stopTracking, [stopTracking])
+
+  // ── Start continuous GPS tracking (watchPosition + 5-min interval + 24h cap)
   const getUserLocation = () => {
     if (!navigator.geolocation) {
       alert('❌ Geolocation not supported by your browser')
       return
     }
 
+    // If already tracking, stop it (toggle behaviour)
+    if (isTracking) { stopTracking(); return }
+
     setLoading(true)
+
+    // Success handler — called once we have coords (from either attempt)
+    const onPositionSuccess = async (position) => {
+      const { latitude, longitude } = position.coords
+      lastCoordsRef.current = { latitude, longitude }
+      const placeName = await reverseGeocode(latitude, longitude)
+      setLocationInput(`${placeName} (Live)`)
+      updateMapMarker(latitude, longitude, `${placeName} (Live)`)
+      await fetchPrediction(latitude, longitude, `${placeName} (Live)`)
+      await pingTrackingBackend(latitude, longitude)
+      setIsTracking(true)
+
+      // watchPosition – fires whenever device moves
+      watchIdRef.current = navigator.geolocation.watchPosition(
+        async (pos) => {
+          const { latitude: lat, longitude: lon } = pos.coords
+          lastCoordsRef.current = { latitude: lat, longitude: lon }
+          updateMapMarker(lat, lon, `Live Location`)
+          await pingTrackingBackend(lat, lon)
+        },
+        (err) => console.warn('watchPosition error:', err.message),
+        { enableHighAccuracy: false, maximumAge: 60000, timeout: 30000 }
+      )
+
+      // Interval – ping backend every 5 minutes even without movement
+      intervalRef.current = setInterval(async () => {
+        const coords = lastCoordsRef.current
+        if (coords) await pingTrackingBackend(coords.latitude, coords.longitude)
+      }, 5 * 60 * 1000)
+
+      // Auto-stop after 24 hours
+      trackingTimeout.current = setTimeout(() => {
+        stopTracking()
+        showTrackingToast('🕐 Location tracking automatically stopped after 24 hours.', false)
+      }, 24 * 60 * 60 * 1000)
+    }
+
+    // Try high-accuracy first (GPS); if it times out, retry with low accuracy (WiFi/IP)
     navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords
-        const placeName = await reverseGeocode(latitude, longitude)
-        setLocationInput(`${placeName} (GPS)`)
-        updateMapMarker(latitude, longitude, `${placeName} (GPS)`)
-        await fetchPrediction(latitude, longitude, `${placeName} (GPS)`)
+      onPositionSuccess,
+      () => {
+        // Fallback: low accuracy (WiFi / IP-based) with longer timeout
+        navigator.geolocation.getCurrentPosition(
+          onPositionSuccess,
+          (error) => {
+            alert('❌ Could not get location. Please allow location access in your browser settings and try again.\n\nDetails: ' + error.message)
+            setLoading(false)
+          },
+          { enableHighAccuracy: false, timeout: 30000, maximumAge: 300000 }
+        )
       },
-      (error) => {
-        alert('❌ Could not get location: ' + error.message)
-        setLoading(false)
-      }
+      { enableHighAccuracy: true, timeout: 15000 }
     )
   }
 
@@ -234,6 +328,31 @@ function Home({ user, onLogout }) {
 
   return (
     <div className="bg-surface text-on-surface min-h-screen" style={{ fontFamily: "'Inter', sans-serif" }}>
+      {/* ── Tracking Toast Notification ── */}
+      {trackingToast && (
+        <div
+          className={`fixed top-20 right-6 z-[99999] flex items-start gap-3 px-5 py-4 rounded-2xl shadow-2xl max-w-sm animate-[slideInRight_0.35s_ease-out] ${
+            trackingToast.type === 'danger'
+              ? 'bg-error text-on-error'
+              : 'bg-tertiary text-on-tertiary'
+          }`}
+          style={{ backdropFilter: 'blur(12px)' }}
+        >
+          <span className="material-symbols-outlined text-2xl mt-0.5" style={{ fontVariationSettings: "'FILL' 1" }}>
+            {trackingToast.type === 'danger' ? 'warning' : 'check_circle'}
+          </span>
+          <div className="flex-1">
+            <p className="font-headline font-bold text-sm leading-tight">
+              {trackingToast.type === 'danger' ? 'Risk Alert' : 'Safe Zone'}
+            </p>
+            <p className="text-xs opacity-90 mt-1 font-body">{trackingToast.message}</p>
+          </div>
+          <button
+            onClick={() => setTrackingToast(null)}
+            className="opacity-70 hover:opacity-100 transition-opacity text-lg leading-none"
+          >✕</button>
+        </div>
+      )}
       {/* TopNavBar */}
       <header className="bg-[#f4f6ff] sticky top-0 z-50 shadow-[0_12px_32px_rgba(36,47,65,0.06)] border-b border-outline-variant/15">
         <div className="flex justify-between items-center w-full px-6 py-4 max-w-screen-2xl mx-auto">
@@ -339,10 +458,17 @@ function Home({ user, onLogout }) {
                 <button
                   onClick={getUserLocation}
                   disabled={loading}
-                  className="flex items-center gap-3 bg-primary-container text-on-primary-container px-6 py-4 rounded-xl font-headline font-extrabold text-lg shadow-[0_8px_24px_rgba(0,102,108,0.15)] hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50"
+                  className={`flex items-center gap-3 px-6 py-4 rounded-xl font-headline font-extrabold text-lg shadow-[0_8px_24px_rgba(0,102,108,0.15)] hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 ${
+                    isTracking
+                      ? 'bg-error text-on-error'
+                      : 'bg-primary-container text-on-primary-container'
+                  }`}
                 >
-                  <span className="material-symbols-outlined text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>my_location</span>
-                  Track My Location
+                  <span className="material-symbols-outlined text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>
+                    {isTracking ? 'location_off' : 'my_location'}
+                  </span>
+                  {isTracking ? 'Stop Tracking' : 'Track My Location'}
+                  {isTracking && <span className="w-2 h-2 bg-on-error rounded-full animate-pulse ml-1"></span>}
                 </button>
                 <div className="flex items-center gap-2 text-on-surface-variant px-4">
                   <span className="material-symbols-outlined text-tertiary">verified_user</span>
