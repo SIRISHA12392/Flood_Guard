@@ -76,6 +76,9 @@ export function startLocationTracking(onUpdate, onError) {
         lastPos       = current
         lastTimestamp = Date.now()
         onUpdate(current)
+      } else {
+        // Just update lastPos silently
+        lastPos = current;
       }
     },
     (err) => {
@@ -88,6 +91,20 @@ export function startLocationTracking(onUpdate, onError) {
     }
   )
 
+  // Force an update every 5 minutes if standing entirely still and watchPosition doesn't fire naturally
+  const intervalId = setInterval(() => {
+    if (lastPos) {
+      const elapsed = Date.now() - (lastTimestamp || 0);
+      if (elapsed >= TIME_THRESHOLD_MS) {
+        lastTimestamp = Date.now();
+        onUpdate(lastPos);
+      }
+    }
+  }, TIME_THRESHOLD_MS);
+
   // Return a cleanup function
-  return () => navigator.geolocation.clearWatch(watchId)
+  return () => {
+    navigator.geolocation.clearWatch(watchId);
+    clearInterval(intervalId);
+  }
 }

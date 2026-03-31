@@ -14,12 +14,33 @@ function Home({ user, onLogout }) {
   const [mapReady, setMapReady] = useState(false)
   const [activeMonitoring, setActiveMonitoring] = useState({ name: 'Mumbai Metropolitan', status: 'Stable' })
 
+  // Profile dropdown & Theme state
+  const [showProfileMenu, setShowProfileMenu] = useState(false)
+  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light')
+
+  useEffect(() => {
+    if (theme === 'dark') {
+      document.body.classList.add('dark-mode')
+    } else {
+      document.body.classList.remove('dark-mode')
+    }
+    localStorage.setItem('theme', theme)
+  }, [theme])
+
+  // Click outside to close profile menu
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (showProfileMenu && !e.target.closest('#profile-dropdown-container')) {
+        setShowProfileMenu(false)
+      }
+    }
+    document.addEventListener('click', handleClickOutside)
+    return () => document.removeEventListener('click', handleClickOutside)
+  }, [showProfileMenu])
+
   // Continuous-tracking state
-  const [isTracking, setIsTracking] = useState(false)
+  const [isTracking, setIsTracking] = useState(localStorage.getItem('manual_tracking') === 'true')
   const [trackingToast, setTrackingToast] = useState(null)   // { message, type: 'safe'|'danger' }
-  const watchIdRef      = useRef(null)
-  const intervalRef     = useRef(null)
-  const trackingTimeout = useRef(null)
   const lastCoordsRef   = useRef(null)
 
   const mapRef = useRef(null)
@@ -146,6 +167,38 @@ function Home({ user, onLogout }) {
       else if (risk.toLowerCase().includes('moderate') || risk.toLowerCase().includes('medium')) status = 'Moderate'
       else if (risk.toLowerCase().includes('low')) status = 'Low Risk'
       setActiveMonitoring({ name: locName, status })
+
+      let markerColor = 'green'
+      if (status === 'High Risk') markerColor = 'red'
+      else if (status === 'Moderate') markerColor = 'yellow'
+
+      if (markerRef.current && mapInstanceRef.current) {
+        const customIcon = window.L.icon({
+          iconUrl: `https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-${markerColor}.png`,
+          shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+          iconSize: [25, 41],
+          iconAnchor: [12, 41],
+          popupAnchor: [1, -34],
+          shadowSize: [41, 41]
+        })
+        markerRef.current.setIcon(customIcon)
+        const isLandslide = data.landslide && data.landslide !== 'Nil'
+        markerRef.current.setPopupContent(`
+          <div style="font-family: sans-serif; min-width: 150px;">
+            <strong style="display:block; margin-bottom: 4px;">Location: ${locName}</strong>
+            Risk Status: ${isLandslide ? 'Landslide Risk' : 'Flood Risk'}<br/>
+            Risk Level: <b style="color: ${markerColor === 'yellow' ? '#d9a400' : markerColor};">${data.risk}</b>
+          </div>
+        `)
+      }
+
+      localStorage.setItem('latest_tracking_data', JSON.stringify({
+         lat, lon, 
+         location_name: locName, 
+         risk_status: (data.landslide && data.landslide !== 'Nil') ? 'Landslide Risk' : 'Flood Risk', 
+         risk_level: data.risk,
+         markerColor
+      }))
     } catch (error) {
       console.error('Prediction error:', error)
       alert('❌ Failed to fetch prediction: ' + error.message)
@@ -210,36 +263,125 @@ function Home({ user, onLogout }) {
         showTrackingToast(data.message, data.alert)
         const status = data.alert ? 'High Risk' : (data.risk_level === 'Low' ? 'Low Risk' : 'Moderate')
         setActiveMonitoring(prev => ({ ...prev, status }))
+
+        let markerColor = 'green'
+        if (data.risk_level === 'High') markerColor = 'red'
+        else if (data.risk_level === 'Medium' || data.risk_level === 'Moderate') markerColor = 'yellow'
+
+        if (markerRef.current && mapInstanceRef.current) {
+          const customIcon = window.L.icon({
+            iconUrl: `https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-${markerColor}.png`,
+            shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+            iconSize: [25, 41],
+            iconAnchor: [12, 41],
+            popupAnchor: [1, -34],
+            shadowSize: [41, 41]
+          })
+          markerRef.current.setIcon(customIcon)
+          markerRef.current.setPopupContent(`
+            <div style="font-family: sans-serif; min-width: 150px;">
+              <strong style="display:block; margin-bottom: 4px;">Location: ${data.location_name}</strong>
+              Risk Status: ${data.risk_status}<br/>
+              Risk Level: <b style="color: ${markerColor === 'yellow' ? '#d9a400' : markerColor};">${data.risk_level}</b>
+            </div>
+          `)
+        }
+
+        localStorage.setItem('latest_tracking_data', JSON.stringify({
+          lat, lon, 
+          location_name: data.location_name, 
+          risk_status: data.risk_status, 
+          risk_level: data.risk_level,
+          markerColor
+        }))
       }
     } catch (_) { /* silent – tracking is best-effort */ }
   }
 
   // ── Stop continuous tracking ───────────────────────────────────────────────
   const stopTracking = useCallback(() => {
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current)
-      watchIdRef.current = null
+    if (window.__globalWatchId !== undefined && window.__globalWatchId !== null) {
+      navigator.geolocation.clearWatch(window.__globalWatchId)
+      window.__globalWatchId = null
     }
-    if (intervalRef.current) { clearInterval(intervalRef.current); intervalRef.current = null }
-    if (trackingTimeout.current) { clearTimeout(trackingTimeout.current); trackingTimeout.current = null }
+    if (window.__globalIntervalId) { 
+      clearInterval(window.__globalIntervalId)
+      window.__globalIntervalId = null 
+    }
     lastCoordsRef.current = null
     setIsTracking(false)
+    localStorage.setItem('manual_tracking', 'false');
     setTrackingToast(null)
-    setActiveMonitoring(prev => ({ ...prev, status: 'Stable' }))
+    setLocationInput(prev => prev ? prev.replace(' (Live)', '') : '')
+    setActiveMonitoring(prev => ({ ...prev, name: prev.name.replace(' (Live)', ''), status: 'Stable' }))
+    
+    // Also update the marker text to remove '(Live)' if it exists
+    if (markerRef.current && mapInstanceRef.current) {
+      const popup = markerRef.current.getPopup();
+      if (popup) {
+        let content = popup.getContent();
+        if (typeof content === 'string') {
+          content = content.replace(' (Live)', '');
+          markerRef.current.setPopupContent(content);
+        }
+      }
+    }
   }, [])
 
   // ── Cleanup on unmount ────────────────────────────────────────────────────
-  useEffect(() => stopTracking, [stopTracking])
+  useEffect(() => {
+    return () => {
+      window.__activeHomeMounted = false;
+      // Do NOT clear tracking if we navigate to Map. We want it running in the background globally.
+    }
+  }, [])
+
+  // Auto-resume tracking logic if it was enabled before component remount
+  useEffect(() => {
+    window.__activeHomeMounted = true;
+    window.__handleBackgroundLocation = async (lat, lon) => {
+      lastCoordsRef.current = { latitude: lat, longitude: lon }
+      window.__lastBackgroundCoords = { latitude: lat, longitude: lon }
+      if (window.__activeHomeMounted) {
+        updateMapMarker(lat, lon, `Live Location`)
+        await pingTrackingBackend(lat, lon)
+      } else {
+        // Just ping backend silently if Home is not mounted
+        try {
+          // Minimal fetch without React state updates
+          const userIdStr = user?.username || user?.id || 'guest';
+          fetch(`${API_BASE_URL}/track-location`, {
+             method: 'POST',
+             headers: { 'Content-Type': 'application/json' },
+             body: JSON.stringify({ user_id: userIdStr, latitude: lat, longitude: lon })
+          }).catch(()=>{});
+        } catch(e) {}
+      }
+    };
+
+    if (localStorage.getItem('manual_tracking') === 'true' && !window.__globalIntervalId) {
+      getUserLocation(true) // Silently start globally if not already running
+    } else if (localStorage.getItem('manual_tracking') === 'true') {
+      setIsTracking(true) // Just sync the button state
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user])
 
   // ── Start continuous GPS tracking (watchPosition + 5-min interval + 24h cap)
-  const getUserLocation = () => {
+  const getUserLocation = (silentResume = false) => {
     if (!navigator.geolocation) {
       alert('❌ Geolocation not supported by your browser')
       return
     }
 
-    // If already tracking, stop it (toggle behaviour)
-    if (isTracking) { stopTracking(); return }
+    // If already tracking and we're NOT silently resuming, stop it (toggle behaviour)
+    if (isTracking && !silentResume) { 
+      localStorage.setItem('manual_tracking', 'false'); 
+      stopTracking(); 
+      return 
+    }
+
+    localStorage.setItem('manual_tracking', 'true');
 
     setLoading(true)
 
@@ -255,28 +397,28 @@ function Home({ user, onLogout }) {
       setIsTracking(true)
 
       // watchPosition – fires whenever device moves
-      watchIdRef.current = navigator.geolocation.watchPosition(
-        async (pos) => {
-          const { latitude: lat, longitude: lon } = pos.coords
-          lastCoordsRef.current = { latitude: lat, longitude: lon }
-          updateMapMarker(lat, lon, `Live Location`)
-          await pingTrackingBackend(lat, lon)
-        },
-        (err) => console.warn('watchPosition error:', err.message),
-        { enableHighAccuracy: false, maximumAge: 60000, timeout: 30000 }
-      )
+      if (window.__globalWatchId === undefined || window.__globalWatchId === null) {
+        window.__globalWatchId = navigator.geolocation.watchPosition(
+          (pos) => {
+            const { latitude: lat, longitude: lon } = pos.coords
+            if (window.__handleBackgroundLocation) {
+              window.__handleBackgroundLocation(lat, lon)
+            }
+          },
+          (err) => console.warn('watchPosition error:', err.message),
+          { enableHighAccuracy: false, maximumAge: 60000, timeout: 30000 }
+        )
+      }
 
       // Interval – ping backend every 5 minutes even without movement
-      intervalRef.current = setInterval(async () => {
-        const coords = lastCoordsRef.current
-        if (coords) await pingTrackingBackend(coords.latitude, coords.longitude)
-      }, 5 * 60 * 1000)
-
-      // Auto-stop after 24 hours
-      trackingTimeout.current = setTimeout(() => {
-        stopTracking()
-        showTrackingToast('🕐 Location tracking automatically stopped after 24 hours.', false)
-      }, 24 * 60 * 60 * 1000)
+      if (!window.__globalIntervalId) {
+        window.__globalIntervalId = setInterval(() => {
+          const coords = lastCoordsRef.current || (window.__lastBackgroundCoords)
+          if (coords && window.__handleBackgroundLocation) {
+             window.__handleBackgroundLocation(coords.latitude, coords.longitude)
+          }
+        }, 5 * 60 * 1000)
+      }
     }
 
     // Try high-accuracy first (GPS); if it times out, retry with low accuracy (WiFi/IP)
@@ -405,12 +547,43 @@ function Home({ user, onLogout }) {
                 <span className="material-symbols-outlined">settings</span>
               </button>
               {user && (
-                <div className="flex items-center gap-2 ml-2">
-                  <div className="w-10 h-10 rounded-full overflow-hidden bg-primary-container flex items-center justify-center text-on-primary-container font-headline font-bold text-lg cursor-pointer"
+                <div className="relative flex items-center gap-2 ml-2" id="profile-dropdown-container">
+                  <div className="w-10 h-10 rounded-full overflow-hidden bg-primary-container flex items-center justify-center text-on-primary-container font-headline font-bold text-lg cursor-pointer transition-transform hover:scale-105"
                     title={`Logged in as ${user.username}`}
-                    onClick={onLogout}>
+                    onClick={() => setShowProfileMenu(prev => !prev)}>
                     {user.username?.charAt(0).toUpperCase() || 'U'}
                   </div>
+                  
+                  {showProfileMenu && (
+                    <div className="absolute top-12 right-0 mt-2 w-56 bg-surface-container-lowest border border-outline-variant/20 rounded-xl shadow-2xl overflow-hidden z-[9999] animate-[slideDown_0.2s_ease-out]">
+                      <div className="px-5 py-4 border-b border-outline-variant/10 bg-surface-container-low/50">
+                        <p className="text-xs font-bold text-primary uppercase tracking-wider mb-1">Profile</p>
+                        <p className="text-sm font-headline font-bold text-on-surface truncate">{user.username}</p>
+                      </div>
+                      <div className="py-2">
+                        <button 
+                          className={`w-full text-left px-5 py-3 text-sm flex items-center gap-3 transition-colors ${theme === 'dark' ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface hover:bg-surface-container-low'}`}
+                          onClick={() => { setTheme('dark'); setShowProfileMenu(false); }}
+                        >
+                          <span className="material-symbols-outlined text-lg">dark_mode</span> Dark Theme
+                        </button>
+                        <button 
+                          className={`w-full text-left px-5 py-3 text-sm flex items-center gap-3 transition-colors ${theme === 'light' ? 'bg-primary/10 text-primary font-bold' : 'text-on-surface hover:bg-surface-container-low'}`}
+                          onClick={() => { setTheme('light'); setShowProfileMenu(false); }}
+                        >
+                          <span className="material-symbols-outlined text-lg">light_mode</span> Light Theme
+                        </button>
+                      </div>
+                      <div className="border-t border-outline-variant/10 py-2">
+                        <button 
+                          className="w-full text-left px-5 py-3 text-sm flex items-center gap-3 text-error hover:bg-error/10 transition-colors font-bold"
+                          onClick={() => { setShowProfileMenu(false); onLogout(); }}
+                        >
+                          <span className="material-symbols-outlined text-lg">logout</span> Logout
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -456,19 +629,37 @@ function Home({ user, onLogout }) {
 
               <div className="flex flex-wrap gap-4">
                 <button
-                  onClick={getUserLocation}
+                  onClick={() => getUserLocation()}
                   disabled={loading}
-                  className={`flex items-center gap-3 px-6 py-4 rounded-xl font-headline font-extrabold text-lg shadow-[0_8px_24px_rgba(0,102,108,0.15)] hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 ${
+                  className={`flex items-center gap-3 px-6 py-4 rounded-xl font-headline font-extrabold text-lg shadow-[0_8px_24px_rgba(0,102,108,0.15)] hover:scale-[1.02] active:scale-95 transition-all disabled:opacity-50 group ${
                     isTracking
-                      ? 'bg-error text-on-error'
+                      ? 'bg-primary-container text-on-primary-container hover:bg-error hover:text-on-error hover:shadow-error/30'
                       : 'bg-primary-container text-on-primary-container'
                   }`}
                 >
                   <span className="material-symbols-outlined text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>
-                    {isTracking ? 'location_off' : 'my_location'}
+                    {isTracking ? 'my_location' : 'my_location'}
                   </span>
-                  {isTracking ? 'Stop Tracking' : 'Track My Location'}
-                  {isTracking && <span className="w-2 h-2 bg-on-error rounded-full animate-pulse ml-1"></span>}
+                  {isTracking ? (
+                    <>
+                      <span className="group-hover:hidden flex items-center gap-2">
+                        Tracking Continuously
+                        <span className="w-2 h-2 bg-primary rounded-full animate-pulse ml-1"></span>
+                      </span>
+                      <span className="hidden group-hover:inline">
+                        Stop Tracking
+                      </span>
+                    </>
+                  ) : (
+                    'Track My Location'
+                  )}
+                </button>
+                <button
+                  onClick={() => navigate('/map')}
+                  className="flex items-center gap-3 px-6 py-4 rounded-xl font-headline font-extrabold text-lg bg-surface-container-lowest border-2 border-primary text-primary hover:bg-primary hover:text-white shadow-[0_8px_24px_rgba(0,102,108,0.15)] hover:scale-[1.02] active:scale-95 transition-all"
+                >
+                  <span className="material-symbols-outlined text-2xl" style={{ fontVariationSettings: "'FILL' 1" }}>map</span>
+                  View Map
                 </button>
                 <div className="flex items-center gap-2 text-on-surface-variant px-4">
                   <span className="material-symbols-outlined text-tertiary">verified_user</span>

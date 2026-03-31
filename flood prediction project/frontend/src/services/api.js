@@ -66,8 +66,17 @@ export const trackLocationAPI = {
    * @param {number} latitude
    * @param {number} longitude
    */
-  track: (latitude, longitude) =>
-    api.post('/api/track-location', { latitude, longitude }),
+  track: (latitude, longitude) => {
+    const userStr = localStorage.getItem('user')
+    let userId = 'guest'
+    if (userStr) {
+      try {
+        const u = JSON.parse(userStr)
+        userId = u.username || u.id || 'guest'
+      } catch(e) {}
+    }
+    return api.post('/track-location', { user_id: userId, latitude, longitude })
+  },
 }
 
 // ── NEW: Logs dashboard ────────────────────────────────────────────────────────

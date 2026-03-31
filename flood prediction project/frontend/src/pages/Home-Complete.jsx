@@ -91,26 +91,65 @@ function Home({ user, onLogout }) {
     setLatitude(lat)
     setLongitude(lon)
 
-    // Update or create marker
+    // Remove old marker
     if (marker) {
       map.removeLayer(marker)
     }
 
-    const newMarker = window.L.marker([lat, lon]).addTo(map)
-    setMarker(newMarker)
-    map.setView([lat, lon], 10)
-
-    // Get location name
     try {
-      const response = await axios.get(`${API_BASE_URL}/api/reverse-geocode`, {
-        params: { lat, lon },
+      const response = await axios.post(`${API_BASE_URL}/track-location`, {
+        user_id: user ? user.username : 'anonymous',
+        latitude: lat,
+        longitude: lon
       })
-      setLocationName(response.data.place || 'Selected Location')
-      newMarker.bindPopup(`📍 ${response.data.place}`).openPopup()
-      Toast.success(`📍 Location selected: ${response.data.place}`)
+      
+      const data = response.data
+      const locName = data.location_name || 'Selected Location'
+      setLocationName(locName)
+      
+      // Determine marker color
+      let markerColor = 'green'
+      if (data.risk_level === 'High') markerColor = 'red'
+      else if (data.risk_level === 'Medium' || data.risk_level === 'Moderate') markerColor = 'yellow'
+
+      const customIcon = window.L.icon({
+        iconUrl: `https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-${markerColor}.png`,
+        shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+        iconSize: [25, 41],
+        iconAnchor: [12, 41],
+        popupAnchor: [1, -34],
+        shadowSize: [41, 41]
+      })
+
+      const newMarker = window.L.marker([lat, lon], { icon: customIcon }).addTo(map)
+      setMarker(newMarker)
+      map.setView([lat, lon], 15) // high zoom
+
+      newMarker.bindPopup(`
+        <div style="font-family: sans-serif; min-width: 150px;">
+          <strong style="display:block; margin-bottom: 4px;">Location: ${locName}</strong>
+          Risk Status: ${data.risk_status}<br/>
+          Risk Level: <b style="color: ${markerColor === 'yellow' ? '#d9a400' : markerColor};">${data.risk_level}</b>
+        </div>
+      `).openPopup()
+
+      // Save for View Map page
+      localStorage.setItem('latest_tracking_data', JSON.stringify({
+         lat, lon, 
+         location_name: locName, 
+         risk_status: data.risk_status, 
+         risk_level: data.risk_level,
+         markerColor
+      }))
+
+      Toast.success(`📍 Location tracked: ${locName}`)
     } catch (error) {
+      const newMarker = window.L.marker([lat, lon]).addTo(map)
+      setMarker(newMarker)
+      map.setView([lat, lon], 15)
+      newMarker.bindPopup(`📍 Selected Location`).openPopup()
       setLocationName('Selected Location')
-      Toast.info('Location coordinates captured')
+      Toast.info('Location captured (Offline mode)')
     }
   }
 
@@ -348,6 +387,13 @@ function Home({ user, onLogout }) {
               style={isTracking ? { backgroundColor: '#dc3545', marginLeft: '10px' } : { marginLeft: '10px' }}
             >
               {isTracking ? '🛑 Stop Live Tracking' : '🟢 Start Live Tracking (5 mins)'}
+            </button>
+            <button
+              onClick={() => navigate('/map', { state: { lat: latitude, lon: longitude } })}
+              className="btn-info"
+              style={{ marginLeft: '10px', backgroundColor: '#00666c', color: 'white' }}
+            >
+              🗺️ View Map
             </button>
             <p className="hint">💡 Tip: Click on map to select location or Search above</p>
           </div>

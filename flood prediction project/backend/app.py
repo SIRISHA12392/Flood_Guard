@@ -212,6 +212,8 @@ def predict():
         lon = data.get("lon")
         location_name = data.get("location_name", "Unknown")
 
+        print(f"\n[INFO] Processing prediction for [Lat: {lat}, Lon: {lon}, Location: {location_name}]")
+
         if lat is None or lon is None:
             return jsonify({
                 "risk": "Error",
@@ -516,6 +518,8 @@ def track_location_v2():
         latitude  = data.get('latitude')
         longitude = data.get('longitude')
 
+        print(f"\n[INFO] Processing location tracking for User: {user_id} [Lat: {latitude}, Lon: {longitude}]")
+
         if not user_id:
             return jsonify({'status': 'error', 'error': 'user_id is required'}), 400
 
@@ -543,10 +547,9 @@ def track_location_v2():
         # ── Persist to database.db (only if 5 mins have passed) ───────────────
         if check_tracking_rate_limit(user_id):
             ist_time_str = insert_tracking_log(user_id, latitude, longitude, location_name, risk_status, risk_level)
-            print(f"latitude: {latitude}")
-            print(f"longitude: {longitude}")
-            print(f"timestamp: {ist_time_str}")
-            print(f'location_name: "{location_name}"')
+            print(f"[INFO] Location parsed as: '{location_name}'")
+            print(f"[INFO] Risk detected -> Status: {risk_status}, Level: {risk_level}")
+            print(f"[INFO] Tracking data saved to database at {ist_time_str}")
         else:
             print(f"[track-location] Skipped DB insert for {user_id} (rate limit active)")
 

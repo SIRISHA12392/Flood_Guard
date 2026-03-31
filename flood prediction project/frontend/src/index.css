@@ -402,13 +402,22 @@ input::placeholder {
   }
 }
 
-/* Dark Mode Support (if needed in future) */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --surface: #0a0f1e;
-    --on-surface: #e8eef5;
-    --on-surface-variant: #a2adc4;
-  }
+/* Dark Mode Support */
+body.dark-mode {
+  --surface: #0a0f1e;
+  --surface-dim: #131a29;
+  --surface-bright: #1c2436;
+  --surface-container-lowest: #141b2b;
+  --surface-container-low: #1d263b;
+  --surface-container: #26314a;
+  --surface-container-high: #313e5a;
+  --surface-container-highest: #3b4968;
+
+  --on-surface: #e8eef5;
+  --on-surface-variant: #a2adc4;
+  
+  --outline: #44516b;
+  --outline-variant: #303a4f;
 }
 
 /* Toast Notifications */
